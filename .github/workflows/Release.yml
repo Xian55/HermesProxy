@@ -1,13 +1,13 @@
 name: Release
 
 on:
-  # pull_request_target, not pull_request: for a PR from a fork, pull_request gets a read-only
-  # token whatever `permissions:` says, so the release step failed with HTTP 403 (PR #328).
-  # pull_request_target runs with this repo's token. That is safe here only because every job
-  # is gated on merged == true and checks out master, which the PR is already part of; never
-  # add a checkout of the PR head (github.event.pull_request.head.*) to this workflow.
-  pull_request_target:
-    types: [closed]
+  # push, not a pull request event. pull_request hands a PR from a fork a read-only token
+  # whatever `permissions:` says, so the release step failed with HTTP 403 (PR #328).
+  # pull_request_target has the token, but since 2026-12-02 GitHub blocks it on public
+  # repositories unless an Actions policy allows it, and the run for PR #602 never started.
+  # A push to master comes from somebody with write access and gets a write token wherever
+  # the commits were written. The `gate` job narrows it to a push that lands a pull request.
+  push:
     branches: [master]
   workflow_dispatch:
     inputs:
@@ -37,8 +37,53 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
 jobs:
+  # A release is cut for a merged pull request, not for every push: a commit pushed straight to
+  # master ships with the next merge. GitHub is asked which pull request the pushed commit
+  # belongs to, which answers the same for a merge commit, a squash and a rebase.
+  gate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      release: ${{ steps.check.outputs.release }}
+    steps:
+      - name: Does this push land a pull request?
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Asked more than once, in case the push event gets here before GitHub has tied the
+          # merge commit to its pull request: an empty answer taken at its word would skip a
+          # release without failing anything.
+          answered=false
+          for attempt in 1 2 3 4 5 6; do
+            if count=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" \
+                         --jq '[.[] | select(.merged_at != null and .base.ref == "${{ github.ref_name }}")] | length'); then
+              answered=true
+              if [ "$count" -gt 0 ]; then
+                echo "release=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
+            sleep 5
+          done
+
+          if [ "$answered" != true ]; then
+            echo "::error::GitHub did not say which pull request ${{ github.sha }} belongs to - refusing to guess."
+            exit 1
+          fi
+          echo "::notice::${{ github.sha }} reached ${{ github.ref_name }} without a pull request, so no release. Run this workflow by hand to cut one."
+          echo "release=false" >> "$GITHUB_OUTPUT"
+
   version:
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
+    needs: gate
+    if: needs.gate.outputs.release == 'true'
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.next.outputs.tag }}
@@ -107,7 +152,8 @@ jobs:
           echo "semver=${tag#v}" >> "$GITHUB_OUTPUT"
 
   test:
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
+    needs: gate
+    if: needs.gate.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository content
@@ -134,8 +180,8 @@ jobs:
         run: dotnet test --no-restore
 
   build:
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
-    needs: version
+    if: needs.gate.outputs.release == 'true'
+    needs: [gate, version]
     strategy:
       matrix:
         include:
@@ -232,11 +278,11 @@ jobs:
           retention-days: 1
 
   verify:
-    needs: [version, test, build]
+    needs: [gate, version, test, build]
     runs-on: ubuntu-latest
     # always() so a failed test or build is reported here, but only for a real release: without
-    # the gate this also ran, and failed, whenever a PR was closed without merging.
-    if: always() && (github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true)
+    # the gate this would also run, and fail, for a push that cuts no release.
+    if: always() && needs.gate.outputs.release == 'true'
     steps:
       - name: Check test result
         if: needs.test.result != 'success'
