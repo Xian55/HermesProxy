@@ -102,6 +102,7 @@ Most mix two sides: an id from the legacy server and an id in the modern client'
 | `AreaTriggerRemap` | 3 4 | client area trigger id → the server's id for the same trigger |
 | `AreaTriggerProximity` | 3 4 | server area triggers the client never reports, fired by position |
 | `AuraSpellRemap` | 3 4 | server aura spell id → the client's |
+| `ExploredZoneRemap` | fixed | legacy expansion and AreaBit → modern expansion and AreaBit for areas whose bits differ; the comment names the `AreaTable` row, and a blank modern bit drops an area removed or reused by the modern table |
 | `WorldMapAreaIDToUiMapID` | 3 4 | server world map area → client `UiMap` id |
 | `Hotfix/AreaTrigger` | 1 2 3 4 | area trigger rows sent to the client as hotfixes |
 

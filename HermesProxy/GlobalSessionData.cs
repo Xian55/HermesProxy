@@ -511,6 +511,10 @@ public sealed class GameSessionData
     public readonly Lock ObjectCacheLock = new();
     public Dictionary<WowGuid128, Dictionary<int, UpdateField>> ObjectCacheLegacy = [];
     public Dictionary<WowGuid128, UpdateFieldsArray> ObjectCacheModern = [];
+    // Current player's legacy/modern explored-zone shadows, for the TBC/WotLK/Classic AreaBit
+    // remap. Kept out of ObjectCacheModern because the remapped words may differ from the raw
+    // legacy values and only changed words should be sent.
+    internal ExploredZoneState? ExploredZoneState;
     public Dictionary<WowGuid128, ObjectType> OriginalObjectTypes = [];
     public Dictionary<WowGuid128, uint[]> ItemGems = [];
     public Dictionary<WowGuid128, Class> CreatureClasses = [];
