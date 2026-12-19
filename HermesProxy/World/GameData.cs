@@ -762,6 +762,7 @@ public static partial class GameData
             LoadAreaTriggerRemap,
             LoadAreaTriggerProximity,
             AuraSpellRemap.Load,
+            ExploredZoneRemap.Load,
             LoadBattlegrounds,
             LoadMapDifficulties,
             LoadCurrencyTypes,

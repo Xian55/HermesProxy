@@ -1470,7 +1470,7 @@ public partial class WorldClient
     {
         BitArray? updateMaskArray = null;
         var updates = ReadValuesUpdateBlock(packet, ref type, index, true, null, out updateMaskArray, out var actuallyChangedValuesMaskArray);
-        StoreObjectUpdate(ref guid, type, updateMaskArray, updates, auraUpdate, null, true, updateData, actuallyChangedValuesMaskArray);
+        StoreObjectUpdate(ref guid, type, updateMaskArray, updates, auraUpdate, null, true, updateData, actuallyChangedValuesMaskArray, hasCompleteLegacyState: true);
         lock (GetSession().GameState.ObjectCacheLock)
         {
             GetSession().GameState.ObjectCacheLegacy[guid] = updates;
@@ -1481,8 +1481,9 @@ public partial class WorldClient
     {
         BitArray? updateMaskArray = null;
         ObjectType type = GetSession().GameState.GetOriginalObjectType(guid);
-        var updates = ReadValuesUpdateBlock(packet, ref type, index, false, GetSession().GameState.GetCachedObjectFieldsLegacy(guid), out updateMaskArray, out var actuallyChangedValuesMaskArray);
-        StoreObjectUpdate(ref guid, type, updateMaskArray, updates, auraUpdate, powerUpdate, false, updateData, actuallyChangedValuesMaskArray);
+        Dictionary<int, UpdateField>? oldValues = GetSession().GameState.GetCachedObjectFieldsLegacy(guid);
+        var updates = ReadValuesUpdateBlock(packet, ref type, index, false, oldValues, out updateMaskArray, out var actuallyChangedValuesMaskArray);
+        StoreObjectUpdate(ref guid, type, updateMaskArray, updates, auraUpdate, powerUpdate, false, updateData, actuallyChangedValuesMaskArray, oldValues != null);
     }
 
     private string GetIndexString(params object[] values)
@@ -2772,9 +2773,9 @@ public partial class WorldClient
         return flags;
     }
 
-    public void StoreObjectUpdate(ref WowGuid128 guid, ObjectType objectType, BitArray updateMaskArray, Dictionary<int, UpdateField> updates, AuraUpdate auraUpdate, PowerUpdate? powerUpdate, bool isCreate, ObjectUpdate updateData, BitArray actuallyChangedValuesMaskArray)
+    public void StoreObjectUpdate(ref WowGuid128 guid, ObjectType objectType, BitArray updateMaskArray, Dictionary<int, UpdateField> updates, AuraUpdate auraUpdate, PowerUpdate? powerUpdate, bool isCreate, ObjectUpdate updateData, BitArray actuallyChangedValuesMaskArray, bool hasCompleteLegacyState)
     {
-        StoreObjectUpdateInternal(ref guid, objectType, updateMaskArray, updates, auraUpdate, powerUpdate, isCreate, updateData);
+        StoreObjectUpdateInternal(ref guid, objectType, updateMaskArray, updates, auraUpdate, powerUpdate, isCreate, updateData, hasCompleteLegacyState);
         AfterStoreObjectUpdateHook(guid, objectType, updateMaskArray, updates, auraUpdate, powerUpdate, isCreate, updateData, actuallyChangedValuesMaskArray);
     }
 
@@ -3036,7 +3037,7 @@ public partial class WorldClient
         return cached != null && cached.TryGetValue(flagsField, out var field) ? field.UInt32Value : 0u;
     }
 
-    private void StoreObjectUpdateInternal(ref WowGuid128 guid, ObjectType objectType, BitArray updateMaskArray, Dictionary<int, UpdateField> updates, AuraUpdate auraUpdate, PowerUpdate? powerUpdate, bool isCreate, ObjectUpdate updateData)
+    private void StoreObjectUpdateInternal(ref WowGuid128 guid, ObjectType objectType, BitArray updateMaskArray, Dictionary<int, UpdateField> updates, AuraUpdate auraUpdate, PowerUpdate? powerUpdate, bool isCreate, ObjectUpdate updateData, bool hasCompleteLegacyState)
     {
         // The create goes out now, with whatever name is known; an unknown one is asked for here
         // and follows as a change (HandleQueryPlayerNameResponse).
@@ -4820,6 +4821,36 @@ public partial class WorldClient
                     ulong lowBits = updates.TryGetValue(low, out var lowField) ? lowField.UInt32Value : 0u;
                     ulong highBits = updates.TryGetValue(low + 1, out var highField) ? highField.UInt32Value : 0u;
                     updateData.EnsureActivePlayerData().EnsureExploredZones()[word] = lowBits | (highBits << 32);
+                }
+            }
+            else if (PLAYER_EXPLORED_ZONES_1 >= 0 &&
+                ExploredZoneRemap.Applies &&
+                guid == GetSession().GameState.CurrentPlayerGuid)
+            {
+                // A Values delta without a cached legacy create carries only the fields it
+                // changed, so rebuilding the whole mask from it would zero every other explored
+                // area. Leave the modern words untouched unless the shadow has full state.
+                if (hasCompleteLegacyState)
+                {
+                    ExploredZoneState? state = GetSession().GameState.ExploredZoneState;
+                    if (state == null)
+                        GetSession().GameState.ExploredZoneState = state = ExploredZoneRemap.CreateState();
+                    if (state != null)
+                    {
+                        if (isCreate)
+                            state.Reset();
+                        state.Apply(updateMaskArray, PLAYER_EXPLORED_ZONES_1, updates);
+                        if (state.ChangedWordCount != 0)
+                        {
+                            ulong?[] exploredZones = updateData.EnsureActivePlayerData().EnsureExploredZones();
+                            ReadOnlySpan<int> changedWords = state.ChangedWords;
+                            for (int i = 0; i < changedWords.Length; i++)
+                            {
+                                int word = changedWords[i];
+                                exploredZones[word] = state.GetModernWord(word);
+                            }
+                        }
+                    }
                 }
             }
             else if (PLAYER_EXPLORED_ZONES_1 >= 0)
