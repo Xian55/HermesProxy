@@ -192,6 +192,7 @@ public partial class WorldClient
             return;
         }
 
+        bool hiddenTbcPortalIcon = IsHiddenTbcPortalIcon(guid);
         lock (GetSession().GameState.ObjectCacheLock)
         {
             GetSession().GameState.ObjectCacheLegacy.Remove(guid);
@@ -200,6 +201,7 @@ public partial class WorldClient
         GetSession().GameState.LastAuraCasterOnTarget.Remove(guid);
         GetSession().GameState.VehicleRecIds.Remove(guid);
         ForgetAurasOfDroppedObject(guid);
+        ForgetTbcPortalIcon(guid);
         // The client is about to drop this object, so it must stop counting as "known".
         // ClientKnownGuids gates Values forwarding in FilterV3_4_3Values; leaving a
         // destroyed guid in the set lets later Values deltas through for an object the
@@ -217,6 +219,9 @@ public partial class WorldClient
             GetSession().GameState.SummonedCompanionCreatureGuid = WowGuid128.Empty;
             GetSession().GameState.SummonedCompanionLegacyGuid = WowGuid64.Empty;
         }
+
+        if (hiddenTbcPortalIcon)
+            return;
 
         UpdateObject updateObject = new UpdateObject(GetSession().GameState);
         updateObject.DestroyedGuids.Add(guid);
@@ -353,6 +358,120 @@ public partial class WorldClient
         query.WriteUInt32(entry);
         query.WriteGuid(new WowGuid64(HighGuidTypeLegacy.GameObject, entry, 1));
         SendPacketToServer(query);
+    }
+
+    // TBC 2.5.x displays both the normal portal doodad and the heroic skull icon when both
+    // are forwarded; the client no longer filters them by difficulty. The skull icon is the
+    // icon display; hide it while the legacy server's dungeon difficulty is Normal.
+    internal const int TbcPortalIconDisplayId = 7149;
+
+    internal bool FilterTbcPortalIcon(ObjectUpdate updateData, bool filtered)
+    {
+        if (ModernVersion.ExpansionVersion != 2 || filtered)
+            return filtered;
+
+        var gameObject = updateData.GameObjectData;
+        if (gameObject?.TypeID != (sbyte)GameObjectTypeLegacy.DungeonDifficulty
+            || gameObject.DisplayID != TbcPortalIconDisplayId)
+            return filtered;
+
+        var state = GetSession().GameState;
+        state.TbcPortalIconUpdates[updateData.Guid] = updateData;
+        if (state.LegacyDungeonDifficulty == DifficultyLegacy.Normal)
+            return true;
+
+        state.VisibleTbcPortalIcons.Add(updateData.Guid);
+        return filtered;
+    }
+
+    internal bool IsHiddenTbcPortalIcon(WowGuid128 guid)
+    {
+        if (ModernVersion.ExpansionVersion != 2)
+            return false;
+
+        var state = GetSession().GameState;
+        return state.TbcPortalIconUpdates.ContainsKey(guid)
+            && !state.VisibleTbcPortalIcons.Contains(guid);
+    }
+
+    /// <summary>
+    /// Handles a legacy game-object despawn for a tracked TBC portal icon. Returns true when the
+    /// icon was handled and the caller must not forward the plain despawn. A hidden icon was
+    /// never sent to the client; a visible one has to leave the client's world with OutOfRange,
+    /// because the 2.5.x client only plays the despawn animation on SMSG_GAME_OBJECT_DESPAWN.
+    /// </summary>
+    internal bool HandleTbcPortalIconDespawn(WowGuid128 guid)
+    {
+        if (ModernVersion.ExpansionVersion != 2)
+            return false;
+
+        var state = GetSession().GameState;
+        bool visible = state.VisibleTbcPortalIcons.Remove(guid);
+        bool tracked = state.TbcPortalIconUpdates.Remove(guid);
+        if (!tracked && !visible)
+            return false;
+
+        if (visible)
+        {
+            var gone = new UpdateObject(state);
+            gone.OutOfRangeGuids.Add(guid);
+            SendPacketToClient(gone);
+        }
+        return true;
+    }
+
+    internal void ForgetTbcPortalIcon(WowGuid128 guid)
+    {
+        if (ModernVersion.ExpansionVersion != 2)
+            return;
+
+        var state = GetSession().GameState;
+        state.TbcPortalIconUpdates.Remove(guid);
+        state.VisibleTbcPortalIcons.Remove(guid);
+    }
+
+    internal void ClearTbcPortalIcons()
+    {
+        var state = GetSession().GameState;
+        state.TbcPortalIconUpdates.Clear();
+        state.VisibleTbcPortalIcons.Clear();
+    }
+
+    internal void ApplyTbcPortalIconDifficulty()
+    {
+        if (ModernVersion.ExpansionVersion != 2)
+            return;
+
+        var state = GetSession().GameState;
+        if (state.LegacyDungeonDifficulty == DifficultyLegacy.Normal)
+        {
+            // SMSG_GAME_OBJECT_DESPAWN only plays the despawn on the 2.5.x client and leaves the
+            // object in its world, so the skull went on showing. Out of range takes it away.
+            if (state.VisibleTbcPortalIcons.Count != 0)
+            {
+                var gone = new UpdateObject(state);
+                foreach (var guid in state.VisibleTbcPortalIcons)
+                    gone.OutOfRangeGuids.Add(guid);
+                SendPacketToClient(gone);
+            }
+            state.VisibleTbcPortalIcons.Clear();
+            return;
+        }
+
+        if (state.TbcPortalIconUpdates.Count == 0)
+            return;
+
+        UpdateObject? batch = null;
+        foreach (var pair in state.TbcPortalIconUpdates)
+        {
+            if (state.VisibleTbcPortalIcons.Add(pair.Key))
+            {
+                batch ??= new UpdateObject(state);
+                batch.ObjectUpdates.Add(pair.Value);
+            }
+        }
+        if (batch != null)
+            SendPacketToClient(batch);
     }
 
     private static bool IsLockBearingGameObjectType(sbyte typeId) => (GameObjectTypeLegacy)typeId switch
@@ -542,6 +661,11 @@ public partial class WorldClient
                     PowerUpdate powerUpdate = RentBlockPowerUpdate(guid);
                     ReadValuesUpdateBlock(packet, ref guid, updateData, auraUpdate, powerUpdate, i);
 
+                    // The client never received a withheld TBC portal skull, so forwarding its
+                    // Values would only come back as CMSG_OBJECT_UPDATE_FAILED.
+                    if (IsHiddenTbcPortalIcon(guid))
+                        break;
+
                     // Bag contents and stack counts arrive as Item/Container Values
                     // updates, which is how a sold or destroyed quest item shows up.
                     var valuesObjectType = guid.GetObjectType();
@@ -697,6 +821,7 @@ public partial class WorldClient
                         // ItemContainer (0x4700) is also forwarded (HighGuid mapping
                         // converts to a normal Item guid).
                         bool filtered = ShouldSkipV343CorpseRecreate(guid);
+                        filtered = FilterTbcPortalIcon(updateData, filtered);
                         if (ModernVersion.IsWotLKClassicOrLater)
                         {
                             var legacyHigh = oldGuid.GetHighGuidTypeLegacy();
@@ -791,6 +916,7 @@ public partial class WorldClient
                     {
                         // Mirror of CreateObject1 — see filter comments there for rationale.
                         bool filtered = ShouldSkipV343CorpseRecreate(guid);
+                        filtered = FilterTbcPortalIcon(updateData, filtered);
                         if (ModernVersion.IsWotLKClassicOrLater)
                         {
                             var legacyHigh = oldGuid.GetHighGuidTypeLegacy();
@@ -1395,6 +1521,7 @@ public partial class WorldClient
                 continue;
             }
             PrintString($"Guid = {objCount}", index, j);
+            bool hiddenTbcPortalIcon = IsHiddenTbcPortalIcon(guid);
             lock (GetSession().GameState.ObjectCacheLock)
             {
                 GetSession().GameState.ObjectCacheLegacy.Remove(guid);
@@ -1402,6 +1529,7 @@ public partial class WorldClient
             }
             GetSession().GameState.LastAuraCasterOnTarget.Remove(guid);
             GetSession().GameState.VehicleRecIds.Remove(guid);
+            ForgetTbcPortalIcon(guid);
             // A boat that comes back is a new crossing, joined from its own path progress.
             GetSession().GameState.SynthesizedTransports.Remove(guid);
 
@@ -1416,7 +1544,8 @@ public partial class WorldClient
             }
             if (guid.IsTransport())
                 Log.Print(LogType.Trace, $"[Transport] destroy (out of range) for transport {guid}");
-            updateObject.OutOfRangeGuids.Add(guid);
+            if (!hiddenTbcPortalIcon)
+                updateObject.OutOfRangeGuids.Add(guid);
             // Out-of-range is a destroy as far as the client is concerned — same reasoning
             // as HandleDestroyObject above.
             bool wasKnown = GetSession().GameState.ClientKnownGuids.Remove(guid);

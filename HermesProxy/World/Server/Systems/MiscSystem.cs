@@ -152,15 +152,29 @@ public static class MiscSystem
     [HandlesCmsg(Opcode.CMSG_SET_DUNGEON_DIFFICULTY)]
     public static void HandleSetDungeonDifficulty(in SetDungeonDifficulty difficulty, in SessionContext ctx)
     {
-        WorldPacket packet = new WorldPacket(Opcode.MSG_SET_DUNGEON_DIFFICULTY);
-        uint dificultyId = (byte)((DifficultyModern)difficulty.DifficultyID).CastEnum<DifficultyLegacy>();
-        packet.WriteUInt32(dificultyId);
+        (WorldPacket packet, DungeonDifficultySet difficultySet, DifficultyLegacy legacyDifficulty) =
+            TranslateSetDungeonDifficulty(difficulty);
         ctx.SendPacketToServer(packet);
+        ctx.SendPacket(difficultySet);
+        if (ModernVersion.ExpansionVersion == 2)
+        {
+            ctx.GetSession().GameState.LegacyDungeonDifficulty = legacyDifficulty;
+            if (ctx.GetSession().WorldClient is { } client)
+                client.ApplyTbcPortalIconDifficulty();
+        }
+    }
 
-        // 2.4.3 server does not send response to same client on difficulty change
+    internal static (WorldPacket ToServer, DungeonDifficultySet Echo, DifficultyLegacy LegacyDifficulty)
+        TranslateSetDungeonDifficulty(in SetDungeonDifficulty difficulty)
+    {
+        WorldPacket packet = new WorldPacket(Opcode.MSG_SET_DUNGEON_DIFFICULTY);
+        uint legacyDifficultyId = DungeonDifficulties.ToLegacy((int)difficulty.DifficultyID);
+        packet.WriteUInt32(legacyDifficultyId);
+
+        // 2.4.3 server does not send response to same client on difficulty change.
         DungeonDifficultySet difficultySet = new();
         difficultySet.DifficultyID = (int)difficulty.DifficultyID;
-        ctx.SendPacket(difficultySet);
+        return (packet, difficultySet, DungeonDifficulties.NormalizeLegacy((int)legacyDifficultyId));
     }
 
     [HandlesCmsg(Opcode.CMSG_SET_RAID_DIFFICULTY)]

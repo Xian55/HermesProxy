@@ -372,12 +372,16 @@ public partial class WorldClient
     {
         DungeonDifficultySet difficulty = new();
         int difficultyId = packet.ReadInt32();
-        difficulty.DifficultyID = (byte)((DifficultyLegacy)difficultyId).CastEnum<DifficultyModern>();
+        if (ModernVersion.ExpansionVersion == 2)
+            GetSession().GameState.LegacyDungeonDifficulty = DungeonDifficulties.NormalizeLegacy(difficultyId);
+        DifficultyModern modernDifficulty = DungeonDifficulties.ToModern(difficultyId);
+        difficulty.DifficultyID = (int)modernDifficulty;
         packet.ReadInt32(); // always 1
         packet.ReadInt32(); // IsInGroup
         SendPacketToClient(difficulty);
 
-        RefreshGroupDifficulty(dungeon: (DifficultyModern)difficulty.DifficultyID, raidLegacyMode: null);
+        RefreshGroupDifficulty(dungeon: modernDifficulty, raidLegacyMode: null);
+        ApplyTbcPortalIconDifficulty();
     }
 
     /// <summary>

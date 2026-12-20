@@ -606,7 +606,12 @@ public partial class WorldClient
                 party.LootSettings.Threshold = packet.ReadUInt8();
                 difficultyId = packet.ReadUInt8();
             }
-            party.DifficultySettings.DungeonDifficultyID = ((DifficultyLegacy)difficultyId).CastEnum<DifficultyModern>();
+            party.DifficultySettings.DungeonDifficultyID = DungeonDifficulties.ToModern(difficultyId);
+            if (ModernVersion.ExpansionVersion == 2)
+            {
+                GetSession().GameState.LegacyDungeonDifficulty = DungeonDifficulties.NormalizeLegacy(difficultyId);
+                ApplyTbcPortalIconDifficulty();
+            }
 
             if (raidOfOne)
             {

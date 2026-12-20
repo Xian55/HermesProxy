@@ -133,3 +133,19 @@ public static class RaidDifficulties
         };
     }
 }
+
+/// <summary>
+/// The legacy server's dungeon difficulty ids (0 Normal, 1 Heroic) and the modern Classic
+/// client's DifficultyID enum.
+/// </summary>
+public static class DungeonDifficulties
+{
+    public static uint ToLegacy(int modernDifficulty)
+        => (uint)((DifficultyModern)modernDifficulty).CastEnum<DifficultyLegacy>();
+
+    public static DifficultyModern ToModern(int legacyDifficulty)
+        => ((DifficultyLegacy)legacyDifficulty).CastEnum<DifficultyModern>();
+
+    public static DifficultyLegacy NormalizeLegacy(int legacyDifficulty)
+        => legacyDifficulty == 0 ? DifficultyLegacy.Normal : DifficultyLegacy.Heroic;
+}
