@@ -673,6 +673,7 @@ public partial class WorldClient
         }
         teleport.Reason = 4;
         GetSession().GameState.IsFirstEnterWorld = false;
+        ClearTbcPortalIcons();
         // Same reasoning as HandleMoveTeleportAck: a map change ends any pending taxi start.
         GetSession().GameState.IsWaitingForTaxiStart = false;
 

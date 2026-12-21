@@ -607,6 +607,15 @@ public sealed class GameSessionData
     // DestructibleModelIdByEntry above. Written and read only by the update handler.
     public readonly HashSet<uint> TransportTemplateRequested = [];
     public HashSet<WowGuid64> DespawnedGameObjects = [];
+    // The legacy server's current selected dungeon difficulty (Normal or Heroic), as sent on
+    // login and changed by the client. Used to filter TBC instance portal doodads the modern
+    // client no longer filters itself.
+    public DifficultyLegacy LegacyDungeonDifficulty = DifficultyLegacy.Normal;
+    // TBC 2.5.x shows both the normal portal doodad and the heroic skull icon when both are
+    // forwarded, so the skull icon's create is withheld in normal mode and re-emitted if the
+    // player switches to heroic. Keyed by modern guid.
+    public Dictionary<WowGuid128, ObjectUpdate> TbcPortalIconUpdates = [];
+    public HashSet<WowGuid128> VisibleTbcPortalIcons = [];
     public HashSet<WowGuid128> HunterPetGuids = [];
     // NPCs whose window a 4.3.4 client opened from an NPC flag alone and the 4.4.2 client opens
     // when told to after a gossip hello (NpcSystem): the reforger and the transmogrifier.

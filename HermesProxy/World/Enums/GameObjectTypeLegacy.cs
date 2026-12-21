@@ -5,8 +5,9 @@ namespace HermesProxy.World.Enums;
 /// SMSG_GAMEOBJECT_QUERY_RESPONSE and packs into GAMEOBJECT_BYTES_1 byte 1.
 ///
 /// Only the members the proxy actually reasons about are listed — the ones that carry a
-/// Lock.dbc id (see GameObjectStats.LegacyLockId). Modern builds kept these numbers, so
-/// GameObjectTypeModern covers the handful that matter on the other side of the wire.
+/// Lock.dbc id (see GameObjectStats.LegacyLockId) and the dungeon difficulty portal doodads.
+/// Modern builds kept these numbers, so GameObjectTypeModern covers the handful that matter
+/// on the other side of the wire.
 /// </summary>
 public enum GameObjectTypeLegacy : uint
 {
@@ -21,4 +22,5 @@ public enum GameObjectTypeLegacy : uint
     FlagStand = 24,
     FishingHole = 25,
     FlagDrop = 26,
+    DungeonDifficulty = 31,
 }

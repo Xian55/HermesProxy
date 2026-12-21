@@ -17,7 +17,8 @@ public partial class WorldClient
         WowGuid64 guid = packet.ReadGuid();
         GameObjectDespawn despawn = new GameObjectDespawn();
         despawn.ObjectGUID = guid.To128(GetSession().GameState);
-        SendPacketToClient(despawn);
+        if (!HandleTbcPortalIconDespawn(despawn.ObjectGUID))
+            SendPacketToClient(despawn);
         GetSession().GameState.DespawnedGameObjects.Add(guid);
     }
 
@@ -46,6 +47,8 @@ public partial class WorldClient
     {
         GameObjectResetState reset = new GameObjectResetState();
         reset.ObjectGUID = packet.ReadGuid().To128(GetSession().GameState);
+        if (IsHiddenTbcPortalIcon(reset.ObjectGUID))
+            return;
         SendPacketToClient(reset);
     }
 
@@ -55,6 +58,8 @@ public partial class WorldClient
         GameObjectCustomAnim anim = new GameObjectCustomAnim();
         anim.ObjectGUID = packet.ReadGuid().To128(GetSession().GameState);
         anim.CustomAnim = packet.ReadUInt32();
+        if (IsHiddenTbcPortalIcon(anim.ObjectGUID))
+            return;
         SendPacketToClient(anim);
     }
 
