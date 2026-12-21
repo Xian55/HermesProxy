@@ -83,6 +83,10 @@ public sealed class DungeonDifficultyTests
     [InlineData(2u, 1u)]
     public void ClientDifficultyChange_GoesToServerAsLegacyAndEchoesTheModernId(uint modernDifficulty, uint expectedLegacy)
     {
+        // A 1.12 server has no dungeon difficulty: the WorldPacket cannot be built there.
+        Assert.SkipUnless(LegacyVersion.GetCurrentOpcode(Opcode.MSG_SET_DUNGEON_DIFFICULTY) != 0,
+            "a legacy server with MSG_SET_DUNGEON_DIFFICULTY");
+
         var (toServer, echo, echoDifficulty, echoOpcode, legacy) = TranslateClientDifficulty(modernDifficulty);
 
         Assert.Equal(LegacyVersion.GetCurrentOpcode(Opcode.MSG_SET_DUNGEON_DIFFICULTY), toServer.Opcode);
