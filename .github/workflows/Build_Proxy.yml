@@ -48,7 +48,7 @@ jobs:
     strategy:
       matrix:
         os: ['windows', 'ubuntu', 'macos']
-    runs-on: ${{ matrix.os }}-latest
+    runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
 
     steps:
       - name: Checkout repository content
@@ -72,14 +72,13 @@ jobs:
         if: matrix.os != 'macos'
         run: dotnet publish HermesProxy --configuration Release --use-current-runtime -p:UsePublishBuildSettings=true
 
+      # On Ubuntu: GitHub is short of macOS runners, and a job that gets none is cancelled.
       - name: Publish (MacOS x86_64 and arm64)
         if: matrix.os == 'macos'
         run: |
-          dotnet publish HermesProxy --configuration Release --runtime osx-arm64 -p:UsePublishBuildSettings=true
-          dotnet publish HermesProxy --configuration Release --runtime osx-x64 -p:UsePublishBuildSettings=true
-          lipo ./HermesProxy/bin/Release/osx-arm64/publish/HermesProxy ./HermesProxy/bin/Release/osx-x64/publish/HermesProxy -create -output ./HermesProxy/bin/Release/osx-x64/publish/HermesProxy_universal
-          mv ./HermesProxy/bin/Release/osx-x64/publish/HermesProxy_universal ./HermesProxy/bin/Release/osx-x64/publish/HermesProxy
-          rm -rf ./HermesProxy/bin/Release/osx-arm64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends llvm
+          bash scripts/publish-macos.sh
 
       - name: Copy files
         run: cp -r ./HermesProxy/bin/Release/*/publish/ publish

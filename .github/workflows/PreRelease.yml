@@ -78,11 +78,35 @@ jobs:
   # so a regression that breaks the BC fallback would surface here instead
   # of silently passing on Linux.
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository content
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET Core SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('Directory.Packages.props') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      - name: Restore
+        run: dotnet restore
+
+      - name: Test
+        run: dotnet test --no-restore
+
+  # A job of its own that nothing waits for: GitHub is short of macOS runners and cancels a job that
+  # gets none in 15 minutes. The run still ends red when these tests fail or never ran.
+  test-macos:
+    runs-on: macos-latest
     steps:
       - name: Checkout repository content
         uses: actions/checkout@v7
@@ -127,7 +151,7 @@ jobs:
           - os: macos
             artifact: MacOS
             runtimeArg: ''
-    runs-on: ${{ matrix.os }}-latest
+    runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
 
     steps:
       - name: Checkout repository content
@@ -164,14 +188,13 @@ jobs:
         if: matrix.os != 'macos'
         run: dotnet publish HermesProxy --configuration Release ${{ matrix.runtimeArg }} -p:UsePublishBuildSettings=true -p:UpdateVersionProperties=false -p:Version=${{ steps.ver.outputs.floor }} -p:AssemblyVersion=${{ steps.ver.outputs.floor }} -p:FileVersion=${{ steps.ver.outputs.floor }} -p:InformationalVersion=${{ steps.ver.outputs.informational }}
 
+      # On Ubuntu: GitHub is short of macOS runners, and a job that gets none is cancelled.
       - name: Publish (MacOS x86_64 and arm64)
         if: matrix.os == 'macos'
         run: |
-          dotnet publish HermesProxy --configuration Release --runtime osx-arm64 -p:UsePublishBuildSettings=true -p:UpdateVersionProperties=false -p:Version=${{ steps.ver.outputs.floor }} -p:AssemblyVersion=${{ steps.ver.outputs.floor }} -p:FileVersion=${{ steps.ver.outputs.floor }} -p:InformationalVersion=${{ steps.ver.outputs.informational }}
-          dotnet publish HermesProxy --configuration Release --runtime osx-x64 -p:UsePublishBuildSettings=true -p:UpdateVersionProperties=false -p:Version=${{ steps.ver.outputs.floor }} -p:AssemblyVersion=${{ steps.ver.outputs.floor }} -p:FileVersion=${{ steps.ver.outputs.floor }} -p:InformationalVersion=${{ steps.ver.outputs.informational }}
-          lipo ./HermesProxy/bin/Release/osx-arm64/publish/HermesProxy ./HermesProxy/bin/Release/osx-x64/publish/HermesProxy -create -output ./HermesProxy/bin/Release/osx-x64/publish/HermesProxy_universal
-          mv ./HermesProxy/bin/Release/osx-x64/publish/HermesProxy_universal ./HermesProxy/bin/Release/osx-x64/publish/HermesProxy
-          rm -rf ./HermesProxy/bin/Release/osx-arm64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends llvm
+          bash scripts/publish-macos.sh -p:UpdateVersionProperties=false -p:Version=${{ steps.ver.outputs.floor }} -p:AssemblyVersion=${{ steps.ver.outputs.floor }} -p:FileVersion=${{ steps.ver.outputs.floor }} -p:InformationalVersion=${{ steps.ver.outputs.informational }}
 
       - name: Copy files
         run: cp -r ./HermesProxy/bin/Release/*/publish/ publish
