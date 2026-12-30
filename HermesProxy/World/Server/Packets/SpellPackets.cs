@@ -1013,7 +1013,7 @@ public readonly record struct CancelChannelling(int SpellID, int Reason);
 
 class SpellPrepare : ServerPacket, ISpanWritable
 {
-    public SpellPrepare() : base(Opcode.SMSG_SPELL_PREPARE) { }
+    public SpellPrepare() : base(Opcode.SMSG_SPELL_PREPARE, ConnectionType.Instance) { }
 
     public override void Write()
     {

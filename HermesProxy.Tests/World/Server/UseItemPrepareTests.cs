@@ -1,4 +1,5 @@
 using System.Linq;
+using Framework.Constants;
 using HermesProxy.Enums;
 using HermesProxy.Tests.Support;
 using HermesProxy.World;
@@ -90,5 +91,20 @@ public sealed class UseItemPrepareTests
 
         Assert.Single(harness.ClientWire.Sent, s => s.Packet is SpellPrepare);
         Assert.Single(harness.ClientWire.Sent, s => s.Packet is CastFailed);
+    }
+
+    /// <summary>
+    /// The realm and instance connections are separate sockets with no order between them. On
+    /// different ones the client can read the start or the failure of a cast before the CastID
+    /// remap, which leaves the precast kit looping or the spell current.
+    /// </summary>
+    [Fact]
+    public void SpellPrepare_SharesTheConnectionOfTheCastItPrecedes()
+    {
+        ConnectionType prepare = new SpellPrepare().GetConnection();
+
+        Assert.Equal(new SpellStart().GetConnection(), prepare);
+        Assert.Equal(new SpellGo().GetConnection(), prepare);
+        Assert.Equal(new CastFailed().GetConnection(), prepare);
     }
 }
