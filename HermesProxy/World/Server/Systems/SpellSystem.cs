@@ -68,19 +68,30 @@ public static class SpellSystem
     }
 
     /// <summary>
+    /// Sends the one SpellPrepare that remaps the client's predicted cast id to the proxy's
+    /// server cast id. Never sends a second one for the same cast.
+    /// </summary>
+    internal static void SendSpellPrepare(in SessionContext ctx, ClientCastRequest castRequest)
+    {
+        if (castRequest.HasStarted || castRequest.PrepareSent)
+            return;
+
+        ctx.SendPacketToClient(new SpellPrepare
+        {
+            ClientCastID = castRequest.ClientGUID,
+            ServerCastID = castRequest.ServerGUID,
+        });
+        castRequest.PrepareSent = true;
+    }
+
+    /// <summary>
     /// Tells the modern client a queued cast failed. Called by the systems here and, through
     /// <see cref="WorldSocket.SessionContext"/>, by the legacy item handler when a pending cast is
     /// abandoned — so it moved with the rest rather than being left behind on the socket.
     /// </summary>
     internal static void SendCastRequestFailed(in SessionContext ctx, ClientCastRequest castRequest, bool isPet)
     {
-        if (!castRequest.HasStarted)
-        {
-            SpellPrepare prepare2 = new SpellPrepare();
-            prepare2.ClientCastID = castRequest.ClientGUID;
-            prepare2.ServerCastID = castRequest.ServerGUID;
-            ctx.SendPacket(prepare2);
-        }
+        SendSpellPrepare(in ctx, castRequest);
 
         // V3_4_3 RequiresSpellFocus is 123, the same number as Classic SpellInProgress.
         uint inProgress = ModernVersion.IsWotLKClassicOrLater
@@ -93,7 +104,7 @@ public static class SpellSystem
             failed.SpellID = castRequest.SpellId;
             failed.Reason = inProgress;
             failed.CastID = castRequest.ServerGUID;
-            ctx.SendPacket(failed);
+            ctx.SendPacketToClient(failed);
         }
         else
         {
@@ -102,8 +113,8 @@ public static class SpellSystem
             failed.SpellXSpellVisualID = castRequest.SpellXSpellVisualId;
             failed.Reason = inProgress;
             failed.CastID = castRequest.ServerGUID;
-            ctx.SendPacket(failed);
-        }    
+            ctx.SendPacketToClient(failed);
+        }
     }
 
     [HandlesCmsg(Opcode.CMSG_CAST_SPELL)]
@@ -203,12 +214,7 @@ public static class SpellSystem
             // Native 3.4.3 sends SpellPrepare before SpellStart so the client remaps
             // its predicted ClientCastID onto the server CastID. Doing this on CMSG
             // (not after the AC round-trip) keeps the action-bar / cast visual bound.
-            ctx.SendPacket(new SpellPrepare
-            {
-                ClientCastID = castRequest.ClientGUID,
-                ServerCastID = castRequest.ServerGUID,
-            });
-            castRequest.PrepareSent = true;
+            SendSpellPrepare(in ctx, castRequest);
         }
 
         SendLegacyCastSpell(in ctx, cast.Cast, legacyOpenLockSpellId != 0 ? legacyOpenLockSpellId : cast.Cast.SpellID);
@@ -270,6 +276,12 @@ public static class SpellSystem
 
         // Enqueue the cast - responses will be matched by SpellId (or LegacySpellId) in FIFO order
         ctx.GetSession().GameState.PendingNormalCasts.Enqueue(castRequest);
+
+        // Send SpellPrepare before the legacy round-trip, as HandleCastSpell does. The client
+        // has already predicted a ClientCastID for the item's precast kit (visual and sound).
+        // Waiting for SMSG_SPELL_START leaves that kit bound to the predicted id and it can keep
+        // looping after SMSG_SPELL_GO.
+        SendSpellPrepare(in ctx, castRequest);
 
         WorldPacket packet = new WorldPacket(Opcode.CMSG_USE_ITEM);
         byte containerSlot = use.PackSlot != Enums.Classic.InventorySlots.Bag0 ? ModernVersion.AdjustModernInventorySlotToLegacy(use.PackSlot) : use.PackSlot;
@@ -507,12 +519,7 @@ public static class SpellSystem
         }
 
         ctx.GetSession().GameState.PendingNormalCasts.Enqueue(castRequest);
-        ctx.SendPacket(new SpellPrepare
-        {
-            ClientCastID = castRequest.ClientGUID,
-            ServerCastID = castRequest.ServerGUID,
-        });
-        castRequest.PrepareSent = true;
+        SendSpellPrepare(in ctx, castRequest);
         SendLegacyCastSpell(in ctx, cast, serverSpellId != 0 ? serverSpellId : cast.SpellID);
     }
 
@@ -609,6 +616,7 @@ public static class SpellSystem
             castRequest.LegacySpellId = legacySpellId;
 
         ctx.GetSession().GameState.PendingNormalCasts.Enqueue(castRequest);
+        SendSpellPrepare(in ctx, castRequest);
 
         WorldPacket packet = new WorldPacket(Opcode.CMSG_USE_ITEM);
         packet.WriteUInt8(containerSlot);

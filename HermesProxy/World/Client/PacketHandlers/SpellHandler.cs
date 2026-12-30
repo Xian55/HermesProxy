@@ -282,12 +282,13 @@ public partial class WorldClient
         // Look up pending normal cast by SpellId (queue-based, FIFO order)
         else if (GetSession().GameState.TryDequeuePendingNormalCast(spellId, out var pendingCast))
         {
-            if (!pendingCast!.HasStarted)
+            if (!pendingCast!.HasStarted && !pendingCast.PrepareSent)
             {
                 SpellPrepare prepare2 = new SpellPrepare();
                 prepare2.ClientCastID = pendingCast.ClientGUID;
                 prepare2.ServerCastID = pendingCast.ServerGUID;
                 SendPacketToClient(prepare2);
+                pendingCast.PrepareSent = true;
             }
 
             CastFailed failed = new();
