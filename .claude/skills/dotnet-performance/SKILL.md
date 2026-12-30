@@ -1,12 +1,40 @@
 ---
 name: dotnet-performance
-description: .NET 10 performance best practices and patterns for C# code
+description: .NET 11 performance best practices and patterns for C# code
 user-invocable: true
 ---
 
 # .NET Performance Guidelines
 
+The short list for everyday code. For a real tuning job (a hot path to speed up, contention, JIT
+codegen, bounds checks, SIMD, runtime knobs) read `.claude/skills/blazing-fast-dotnet/SKILL.md` as
+well. It is large and never loads by itself: ask for it with `/blazing-fast-dotnet`, or open the
+section you need.
+
+## Project rules win
+
+Where a tip here or in `blazing-fast-dotnet` disagrees with one of these, this list holds:
+
+- **Correctness before speed.** A change to threads, locks or packet order is not a performance tweak.
+  Read `HermesProxy/World/Session/CLAUDE.md` and `HermesProxy/World/Outbox/CLAUDE.md` first.
+- **Runtime and socket knobs (`DOTNET_*`) stay at their defaults** unless measured and playtested.
+  `DOTNET_SYSTEM_NET_SOCKETS_INLINE_COMPLETIONS` moves our handlers onto the I/O threads.
+- **`ArrayPool<byte>` is the way to get a temporary buffer here.** Upstream leaves it out on purpose
+  because a buffer returned twice, or used after its return, is easy to write. Return it exactly once.
+- **`AggressiveInlining` stays on small hot-path methods**, as `CLAUDE.md` says. On a large method or
+  one with many callers it can cost more than it gains, so benchmark before adding it there.
+- **Existing `unsafe` code stays.** Upstream covers safe code only, which is no reason to rewrite the
+  opcode dispatch or the update builders. New code uses spans.
+- **Skip the ASP.NET Core and NativeAOT sections.** The proxy uses neither.
+
+Already measured on .NET 11 RC1, so don't propose it again without new numbers:
+
+- `runtime-async=on`: no gain on the real socket receive loop, where the system calls dominate.
+- A reused `DeflateDecoder` takes about 37% less time on small packets and allocates nothing. Not
+  adopted yet, and inflating is about 0.3% of the time spent on a compressed update.
+
 Reference material:
+- https://devblogs.microsoft.com/dotnet/performance-improvements-in-net-11/
 - https://devblogs.microsoft.com/dotnet/performance-improvements-in-net-10/
 - https://devblogs.microsoft.com/dotnet/performance-improvements-in-net-9/
 - https://devblogs.microsoft.com/dotnet/performance-improvements-in-net-8/
@@ -48,7 +76,6 @@ Reference material:
 
 - `FrozenDictionary` / `FrozenSet` for read-heavy lookup tables populated once
 - `SearchValues<T>` for repeated character/byte searching (pre-computed SIMD strategy)
-- `SearchValues<string>` for multi-substring search with SIMD optimization
 - `Dictionary.GetAlternateLookup<ReadOnlySpan<char>>()` for span-based lookups without string allocation
 - `CollectionsMarshal.GetValueRefOrAddDefault()` for insert-or-update without double lookup
 - `CollectionsMarshal.AsSpan(list)` returns a span over the internal `T[]` — alloc-free iteration, also lets you mutate elements in-place when `T` is a struct
@@ -58,13 +85,13 @@ Reference material:
 
 ## Strings & Text
 
+- `ToUpper()`, `ToLower()`, `StartsWith(string)`, `EndsWith(string)` and `IndexOf(string)` follow the current culture. `Program.cs` pins that to the invariant one for every thread, so in the proxy they are slower than the `Ordinal` / `Invariant` forms, not wrong on a Turkish or German system. Prefer the explicit forms in new code
 - `string.Create<TState>(length, state, action)` to build strings directly into their buffer
 - `ISpanFormattable` / `IUtf8SpanFormattable` over string concatenation or interpolation on hot paths
 - `CompositeFormat.Parse(fmt)` for repeated `string.Format` usage — parse once, format many
 - `TryFormat(span, out written, ...)` instead of `ToString()` to format into pre-allocated buffers
 - `Utf8Formatter.TryFormat()` / `Utf8Parser.TryParse()` for direct UTF-8 formatting without string intermediaries
 - `Ascii` utility class for vectorized ASCII-only text processing
-- `Base64Url` for URL-safe Base64 encoding/decoding without manual char replacement
 - `[GeneratedRegex(...)]` source generator instead of `new Regex()` — compile-time, AOT-compatible
 - `Regex.EnumerateMatches()` for zero-allocation match enumeration
 
@@ -82,7 +109,6 @@ Reference material:
 ## I/O
 
 - `System.IO.Pipelines` for network protocol parsing with backpressure and zero-copy reads
-- `RandomAccess` + `File.OpenHandle()` for offset-based, thread-safe file I/O without FileStream overhead
 - `Stream.ReadExactlyAsync()` / `ReadAtLeastAsync()` instead of manual read loops
 
 ## LINQ
@@ -101,13 +127,11 @@ Reference material:
 
 ## Serialization
 
-- `System.Text.Json` source generators (`JsonSerializerContext`) — eliminates reflection, enables AOT
-- `[JsonSerializable(typeof(T))]` for types included in source-generated serialization
+- `System.Text.Json` source generators: add the type to `HermesJsonContext` with `[JsonSerializable(typeof(T))]`
 
 ## Attributes & Compiler Hints
 
 - `[MethodImpl(MethodImplOptions.AggressiveInlining)]` on small hot-path helper methods
-- `[SkipLocalsInit]` on performance-critical methods when safe
 - `typeof(T).IsValueType` in generic methods — JIT replaces with compile-time constant
 - `EqualityComparer<T>.Default.Equals()` — JIT devirtualizes for value types; do not cache in a local
 
