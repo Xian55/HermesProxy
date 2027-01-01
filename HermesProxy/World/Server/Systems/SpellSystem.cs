@@ -182,7 +182,7 @@ public static class SpellSystem
                 SpellPrepare prepare = new SpellPrepare();
                 prepare.ClientCastID = cast.Cast.CastID;
                 prepare.ServerCastID = castRequest.ServerGUID;
-                ctx.SendPacket(prepare);
+                ctx.SendPacketToClient(prepare);
 
                 currentCast = castRequest;
             }

@@ -66,6 +66,7 @@ It caught `Hotfix/ItemEffect4.csv`, since removed: 4.4.2 is the first export wit
 | `TaxiPath` | 1 2 3 4 | client | `TaxiPath`, paths whose two nodes exist |
 | `TaxiPathNode` | 1 2 3 4 | client | `TaxiPathNode` |
 | `MapDifficulty` | 3 4 | client | `MapDifficulty` of dungeons and raids, difficulty ≠ 0 |
+| `MeleeSpells` | 3 | client | `SpellMisc` with `ON_NEXT_SWING` or `ON_NEXT_SWING_NO_DAMAGE`: the casts that wait for the next swing |
 | `CooldownOnEventSpells` | 4 | client | `SpellMisc` with `COOLDOWN_ON_EVENT`, and the spells of a `SpellCategory` whose cooldown starts on an event |
 | `SpellVisuals` | 1 2 3 4 | client | `SpellXSpellVisual` spell → id, last row per spell wins |
 | `ItemSpellsData` | 1 2 3 4 | client | **curated id set** (`*3`), values from `SpellCategories` + `SpellCooldowns` |
@@ -95,7 +96,7 @@ Most mix two sides: an id from the legacy server and an id in the modern client'
 | family | suffixes | what it holds |
 |---|---|---|
 | `ItemIdToDisplayId` | 1 2 3 4 | server item → display id. About 14.5k of the 46k `*3` rows agree with the client's tables; the rest are server and custom items |
-| `MeleeSpells` | 1 2 3 4 | spells that hit on the next swing; 218 of the 295 `*3` ones carry the client's next-swing attribute |
+| `MeleeSpells` | 1 2 4 | spells that hit on the next swing. `*3` is built from `SpellMisc`, see above; `*4` is not, as Cataclysm made the players' ones instant |
 | `AutoRepeatSpells` | 1 2 3 4 | the auto-repeat spells (shoot, wand) |
 | `Gems` | 2 3 4 | gem enchantment → gem item |
 | `CurrencyTypes` | 3 4 | server currency item → client currency id |

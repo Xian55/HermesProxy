@@ -468,6 +468,18 @@ def build_cooldown_on_event_spells(build: str) -> tuple[list[str], list[list[str
     return ["SpellId"], [[str(i)] for i in sorted(ids)]
 
 
+def build_next_melee_spells(build: str) -> tuple[list[str], list[list[str]]]:
+    """Spells that wait for the next swing: Heroic Strike, Cleave, Maul, Raptor Strike, Rune Strike.
+
+    SpellMisc Attributes_0 ON_NEXT_SWING_NO_DAMAGE (0x04) or ON_NEXT_SWING (0x400), the two a
+    3.3.5a server tests (SpellInfo::IsNextMeleeSwingSpell). The proxy tracks these casts apart: one
+    it does not know blocks every other cast until the swing lands.
+    """
+    ids = {int(r["SpellID"]) for r in read_csv(fetch_client_csv("SpellMisc", build))
+           if r["DifficultyID"] == "0" and int(r["Attributes_0"]) & 0x404}
+    return ["SpellId"], [[str(i)] for i in sorted(ids)]
+
+
 RECIPES: dict[str, Recipe] = {
     "Item3.csv": Recipe(source="Item", columns=ITEM_COLUMNS),
     "ItemSparse3.csv": Recipe(source="ItemSparse", columns=ITEM_SPARSE_COLUMNS, quote_all=True),
@@ -482,6 +494,10 @@ RECIPES: dict[str, Recipe] = {
         source="ItemModifiedAppearance",
         columns=["ID", "ItemID", "ItemAppearanceModifierID", "ItemAppearanceID", "OrderIndex",
                  "TransmogSourceTypeEnum"],
+    ),
+    "MeleeSpells3.csv": Recipe(
+        builder=build_next_melee_spells,
+        note="SpellMisc ON_NEXT_SWING and ON_NEXT_SWING_NO_DAMAGE",
     ),
     "ItemEnchantVisuals3.csv": Recipe(
         source="SpellItemEnchantment",
@@ -663,7 +679,6 @@ RECIPES.update({
     **{f"Hotfix/{name}4.csv": recipe for name, recipe in HOTFIX_EXPORTS.items()},
     # Hand-made families, carried for the 3.3.5a-backed test bed.
     "ItemIdToDisplayId4.csv": Recipe(builder=carry("ItemIdToDisplayId3.csv"), raw=True),
-    "MeleeSpells4.csv": Recipe(builder=carry("MeleeSpells3.csv"), raw=True),
     "AutoRepeatSpells4.csv": Recipe(builder=carry("AutoRepeatSpells3.csv"), raw=True),
     "AreaTriggerProximity4.csv": Recipe(builder=carry("AreaTriggerProximity3.csv"), raw=True),
     "Gems4.csv": Recipe(builder=build_gems_with_cataclysm, raw=True),
