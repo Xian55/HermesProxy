@@ -59,6 +59,33 @@ public sealed class TrapLauncherCastCataTests
         Assert.Empty(harness.Session.GameState.PendingNormalCasts);
     }
 
+    /// <summary>
+    /// The server holds a cast pressed at the end of another, so an older one can still be waiting when
+    /// the trap goes out. The cast count tells them apart.
+    /// </summary>
+    [Fact]
+    public void ThrownTrap_WithAnOlderCastWaiting_TakesTheOneWithItsCount()
+    {
+        if (!WorldClient.IsCataLegacy)
+            return;
+
+        var harness = new LegacyHandlerHarness(recordClientPackets: true);
+        harness.SetActivePlayer(new WowGuid64(HighGuidTypeLegacy.Player, 4));
+        var older = new ClientCastRequest { SpellId = 2367, CastCount = 1, Timestamp = Environment.TickCount };
+        var trap = new ClientCastRequest { SpellId = IceTrap, CastCount = 2, Timestamp = Environment.TickCount, ServerGUID = CastId, ClientGUID = CastId };
+        harness.Session.GameState.PendingNormalCasts.Enqueue(older);
+        harness.Session.GameState.PendingNormalCasts.Enqueue(trap);
+        byte[] start = Convert.FromHexString(ThrownStart);
+        start[6] = trap.CastCount;
+
+        harness.Deliver(Opcode.SMSG_SPELL_START, start, harness.Client.HandleSpellStart);
+
+        Assert.True(trap.HasStarted);
+        Assert.False(older.HasStarted);
+        Assert.Equal(0u, older.OverrideSpellId);
+        Assert.Equal(CastId, Assert.IsType<SpellStart>(Assert.Single(harness.ClientWire.Sent, s => s.Packet is SpellStart).Packet).Cast.CastID);
+    }
+
     [Fact]
     public void TriggeredCastOfAnotherSpell_LeavesTheClientsCastPending()
     {

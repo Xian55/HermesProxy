@@ -1822,60 +1822,61 @@ public sealed class GameSessionData
 
     // Spell Cast Queue Helper Methods
 
+    private byte _lastCastCount;
+
     /// <summary>
-    /// Try to find and dequeue a pending cast by SpellId.
-    /// Uses FIFO order since TCP guarantees packet ordering.
+    /// The number a 3.3.5a client gives each of its casts, 1 to 255 and round again. 0 is for casts
+    /// no client asked for, and with it the server leaves out its "already casting" check.
     /// </summary>
-    public bool TryDequeuePendingNormalCast(uint spellId, out ClientCastRequest? cast)
+    public byte NextCastCount()
     {
-        // Since TCP preserves order, the first matching SpellId is the correct one
-        var pending = new List<ClientCastRequest>();
-        cast = null;
-
-        while (PendingNormalCasts.TryDequeue(out var current))
-        {
-            if (cast == null && CastMatchesSpellId(current, spellId))
-            {
-                cast = current;
-            }
-            else
-            {
-                pending.Add(current);
-            }
-        }
-
-        // Re-enqueue non-matching casts
-        foreach (var item in pending)
-        {
-            PendingNormalCasts.Enqueue(item);
-        }
-
-        return cast != null;
+        _lastCastCount = _lastCastCount == byte.MaxValue ? (byte)1 : (byte)(_lastCastCount + 1);
+        return _lastCastCount;
     }
 
     /// <summary>
-    /// Match a pending cast against an incoming server spellId, accepting either
-    /// the modern (client-sent) SpellId or the LegacySpellId we resolved at item-use time.
-    /// Needed for SoM 1.14.1+ items where Blizzard renumbered the on-use spell id
-    /// (e.g. Diamond Flask 17626 → 363880); the legacy emulator still replies with the old id.
+    /// The pending cast a server packet is about, the oldest if several fit (TCP keeps the order).
     /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool CastMatchesSpellId(ClientCastRequest cast, uint spellId)
+    public ClientCastRequest? FindPendingNormalCast(uint spellId, byte castCount)
     {
-        return cast.SpellId == spellId || (cast.LegacySpellId != 0 && cast.LegacySpellId == spellId)
-            || (cast.OverrideSpellId != 0 && cast.OverrideSpellId == spellId);
+        foreach (var item in PendingNormalCasts)
+        {
+            if (item.IsAnsweredBy(spellId, castCount))
+                return item;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Try to find and dequeue the pending cast a server packet is about.
+    /// </summary>
+    public bool TryDequeuePendingNormalCast(uint spellId, byte castCount, out ClientCastRequest? cast)
+    {
+        cast = FindPendingNormalCast(spellId, castCount);
+        if (cast == null)
+            return false;
+
+        for (int left = PendingNormalCasts.Count; left > 0 && PendingNormalCasts.TryDequeue(out var current); left--)
+        {
+            if (!ReferenceEquals(current, cast))
+                PendingNormalCasts.Enqueue(current);
+        }
+
+        return true;
     }
 
     /// <summary>
     /// TrinityCore 4.3.4 casts the spell an aura overrides the requested one with (Trap Launcher
     /// turns Ice Trap 13809 into the thrown 82941), so no pending cast carries the id it starts.
-    /// Gives that id to the oldest pending cast not yet started, the one the server took up.
+    /// Gives that id to the pending cast not yet started that the server took up: the one with its
+    /// count, the oldest if several fit.
     /// </summary>
-    public bool TryClaimOverriddenNormalCast(uint serverSpellId)
+    public bool TryClaimOverriddenNormalCast(uint serverSpellId, byte castCount)
     {
         foreach (var item in PendingNormalCasts)
         {
-            if (!item.HasStarted)
+            if (!item.HasStarted && item.IsAnsweredBy(item.SpellId, castCount))
             {
                 item.OverrideSpellId = serverSpellId;
                 return true;
@@ -1886,15 +1887,15 @@ public sealed class GameSessionData
     }
 
     /// <summary>
-    /// Try to find a pending cast by SpellId and mark it as started (for SPELL_START).
+    /// Try to find the pending cast of a SPELL_START and mark it as started.
     /// </summary>
-    public bool TryMarkPendingNormalCastStarted(uint spellId, out ClientCastRequest? cast)
+    public bool TryMarkPendingNormalCastStarted(uint spellId, byte castCount, out ClientCastRequest? cast)
     {
         cast = null;
 
         foreach (var item in PendingNormalCasts)
         {
-            if (CastMatchesSpellId(item, spellId) && !item.HasStarted)
+            if (!item.HasStarted && item.IsAnsweredBy(spellId, castCount))
             {
                 item.HasStarted = true;
                 cast = item;
@@ -1920,30 +1921,43 @@ public sealed class GameSessionData
     }
 
     /// <summary>
-    /// Clear only pending normal casts that haven't started yet.
-    /// Keeps started casts so SPELL_GO can dequeue them later.
-    /// Returns the cleared casts so they can be failed.
+    /// Takes out the pending casts that haven't started, so they can be failed. Started ones stay
+    /// for SPELL_GO to dequeue.
     /// </summary>
-    public List<ClientCastRequest> ClearNonStartedNormalCasts()
+    /// <param name="unansweredFor">Only those sent at least this many milliseconds ago.</param>
+    public IReadOnlyList<ClientCastRequest> ClearNonStartedNormalCasts(int unansweredFor = 0) =>
+        TakeWaitingNormalCasts(static (cast, age) => unchecked(Environment.TickCount - (int)cast.Timestamp) >= age, unansweredFor);
+
+    /// <summary>
+    /// Notes that the client has stopped casting after it sent these.
+    /// </summary>
+    public void MarkWaitingNormalCastsStopped()
     {
-        var cleared = new List<ClientCastRequest>();
-        var keep = new List<ClientCastRequest>();
-
-        while (PendingNormalCasts.TryDequeue(out var current))
+        foreach (var item in PendingNormalCasts)
         {
-            if (current.HasStarted)
-                keep.Add(current);
+            if (!item.HasStarted)
+                item.StopSent = true;
+        }
+    }
+
+    /// <summary>
+    /// Takes out the pending casts the client sent before it stopped casting and that never started.
+    /// </summary>
+    public IReadOnlyList<ClientCastRequest> TakeStoppedNormalCasts() =>
+        TakeWaitingNormalCasts(static (cast, _) => cast.StopSent, 0);
+
+    private IReadOnlyList<ClientCastRequest> TakeWaitingNormalCasts(Func<ClientCastRequest, int, bool> take, int argument)
+    {
+        List<ClientCastRequest>? taken = null;
+        for (int left = PendingNormalCasts.Count; left > 0 && PendingNormalCasts.TryDequeue(out var current); left--)
+        {
+            if (!current.HasStarted && take(current, argument))
+                (taken ??= []).Add(current);
             else
-                cleared.Add(current);
+                PendingNormalCasts.Enqueue(current);
         }
 
-        // Re-enqueue started casts
-        foreach (var item in keep)
-        {
-            PendingNormalCasts.Enqueue(item);
-        }
-
-        return cleared;
+        return taken ?? (IReadOnlyList<ClientCastRequest>)[];
     }
 
     /// <summary>
@@ -1956,7 +1970,7 @@ public sealed class GameSessionData
 
         while (PendingPetCasts.TryDequeue(out var current))
         {
-            if (cast == null && CastMatchesSpellId(current, spellId))
+            if (cast == null && current.IsAnsweredBy(spellId, castCount: 0))
             {
                 cast = current;
             }
@@ -1983,7 +1997,7 @@ public sealed class GameSessionData
 
         foreach (var item in PendingPetCasts)
         {
-            if (CastMatchesSpellId(item, spellId) && !item.HasStarted)
+            if (!item.HasStarted && item.IsAnsweredBy(spellId, castCount: 0))
             {
                 item.HasStarted = true;
                 cast = item;
@@ -2349,14 +2363,28 @@ public class ClientCastRequest
 {
     public bool HasStarted;
     public bool PrepareSent;
+    public bool StopSent; // the client stopped casting after it sent this one
     public uint SpellId;
     public uint LegacySpellId; // 0 = same as SpellId; non-zero when modern client used a renumbered spell (e.g. SoM 1.14.1+ items)
     public uint OverrideSpellId; // 0 = none; the spell a 4.3.4 server cast in its place (Trap Launcher's thrown traps)
     public uint SpellXSpellVisualId;
+    public byte CastCount; // what the server echoes for this cast (WotLK and later); 0 = not counted
     public long Timestamp;
     public WowGuid128 ClientGUID;
     public WowGuid128 ServerGUID;
     public WowGuid128 ItemGUID;
+
+    /// <summary>
+    /// Whether a server packet with this spell and cast count is about this cast. The spell can be the
+    /// one the client sent, the LegacySpellId resolved at item-use time (SoM 1.14.1+ renumbered
+    /// on-use spells, Diamond Flask 17626 → 363880, and the legacy server replies with the old id) or
+    /// the override. The count tells two casts of one spell apart, where both sides have one.
+    /// </summary>
+    public bool IsAnsweredBy(uint spellId, byte castCount) =>
+        (castCount == 0 || CastCount == 0 || castCount == CastCount)
+        && (SpellId == spellId
+            || (LegacySpellId != 0 && LegacySpellId == spellId)
+            || (OverrideSpellId != 0 && OverrideSpellId == spellId));
 }
 public class ArenaTeamData
 {

@@ -89,20 +89,20 @@ public static class SpellSystem
     /// <see cref="WorldSocket.SessionContext"/>, by the legacy item handler when a pending cast is
     /// abandoned — so it moved with the rest rather than being left behind on the socket.
     /// </summary>
-    internal static void SendCastRequestFailed(in SessionContext ctx, ClientCastRequest castRequest, bool isPet)
+    internal static void SendCastRequestFailed(in SessionContext ctx, ClientCastRequest castRequest, bool isPet, bool dontReport = false)
     {
         SendSpellPrepare(in ctx, castRequest);
 
         // V3_4_3 RequiresSpellFocus is 123, the same number as Classic SpellInProgress.
-        uint inProgress = ModernVersion.IsWotLKClassicOrLater
-            ? (uint)SpellCastResultV343.SpellInProgress
-            : (uint)SpellCastResultClassic.SpellInProgress;
+        uint reason = ModernVersion.IsWotLKClassicOrLater
+            ? (uint)(dontReport ? SpellCastResultV343.DontReport : SpellCastResultV343.SpellInProgress)
+            : (uint)(dontReport ? SpellCastResultClassic.DontReport : SpellCastResultClassic.SpellInProgress);
 
         if (isPet)
         {
             PetCastFailed failed = new();
             failed.SpellID = castRequest.SpellId;
-            failed.Reason = inProgress;
+            failed.Reason = reason;
             failed.CastID = castRequest.ServerGUID;
             ctx.SendPacketToClient(failed);
         }
@@ -111,11 +111,18 @@ public static class SpellSystem
             CastFailed failed = new();
             failed.SpellID = castRequest.SpellId;
             failed.SpellXSpellVisualID = castRequest.SpellXSpellVisualId;
-            failed.Reason = inProgress;
+            failed.Reason = reason;
             failed.CastID = castRequest.ServerGUID;
             ctx.SendPacketToClient(failed);
         }
     }
+
+    /// <summary>
+    /// A WotLK or Cataclysm server checks for itself whether a cast is in progress, as long as the new
+    /// one carries a cast count: it refuses the new one, or keeps it for the end of the first
+    /// (AzerothCore's SpellQueue, TrinityCore 4.3.4). For older servers the proxy refuses it.
+    /// </summary>
+    internal static bool ServerCountsCasts => LegacyVersion.AddedInVersion(ClientVersionBuild.V3_0_2_9056);
 
     [HandlesCmsg(Opcode.CMSG_CAST_SPELL)]
     public static void HandleCastSpell(in CastSpell cast, in SessionContext ctx)
@@ -152,6 +159,7 @@ public static class SpellSystem
 
         bool isNextMelee = GameData.NextMeleeSpells.Contains(cast.Cast.SpellID);
         bool isAutoRepeat = GameData.AutoRepeatSpells.Contains(cast.Cast.SpellID);
+        byte castCount = 0;
 
         if (isNextMelee || isAutoRepeat)
         {
@@ -170,9 +178,11 @@ public static class SpellSystem
 
             if (currentCast != null)
             {
-                // Already have one of this type in progress - reject
+                // Already have one of this type in progress - reject. The client sends Auto Shot again
+                // while it runs (a shot in between, a /cast !Auto Shot macro); a native server drops
+                // that one without a message, and a legacy server without an answer.
                 castRequest.ServerGUID = WowGuid128.Create(HighGuidType703.Cast, SpellCastSource.Normal, (uint)ctx.GetSession().GameState.CurrentMapId!, cast.Cast.SpellID, 10000 + cast.Cast.CastID.GetCounter());
-                SendCastRequestFailed(in ctx, castRequest, false);
+                SendCastRequestFailed(in ctx, castRequest, false, dontReport: isAutoRepeat);
                 return;
             }
             else
@@ -197,13 +207,14 @@ public static class SpellSystem
             castRequest.ClientGUID = cast.Cast.CastID;
             castRequest.ServerGUID = WowGuid128.Create(HighGuidType703.Cast, SpellCastSource.Normal, (uint)ctx.GetSession().GameState.CurrentMapId!, cast.Cast.SpellID, 10000 + cast.Cast.CastID.GetCounter());
 
-            // Check if there's already a cast in progress - reject without forwarding to server
-            // This prevents interrupting the current cast (player gets "Another action is in progress")
-            if (ctx.GetSession().GameState.HasStartedNormalCast())
+            // Forwarded, it would interrupt the cast in progress.
+            if (!ServerCountsCasts && ctx.GetSession().GameState.HasStartedNormalCast())
             {
                 SendCastRequestFailed(in ctx, castRequest, false);
                 return;
             }
+
+            castCount = castRequest.CastCount = ctx.GetSession().GameState.NextCastCount();
 
             if (legacyOpenLockSpellId != 0)
                 castRequest.LegacySpellId = legacyOpenLockSpellId;
@@ -217,7 +228,7 @@ public static class SpellSystem
             SendSpellPrepare(in ctx, castRequest);
         }
 
-        SendLegacyCastSpell(in ctx, cast.Cast, legacyOpenLockSpellId != 0 ? legacyOpenLockSpellId : cast.Cast.SpellID);
+        SendLegacyCastSpell(in ctx, cast.Cast, legacyOpenLockSpellId != 0 ? legacyOpenLockSpellId : cast.Cast.SpellID, castCount);
     }
 
     [HandlesCmsg(Opcode.CMSG_PET_CAST_SPELL)]
@@ -266,6 +277,7 @@ public static class SpellSystem
         castRequest.ClientGUID = use.Cast.CastID;
         castRequest.ServerGUID = WowGuid128.Create(HighGuidType703.Cast, SpellCastSource.Normal, (uint)ctx.GetSession().GameState.CurrentMapId!, use.Cast.SpellID, 10000 + use.Cast.CastID.GetCounter());
         castRequest.ItemGUID = use.CastItem;
+        castRequest.CastCount = ctx.GetSession().GameState.NextCastCount();
 
         // Some items had their on-use spell id renumbered in SoM 1.14.1+ (e.g. Diamond Flask 17626 → 363880).
         // The 1.12 emulator only knows the legacy id, so resolve it now and remember both
@@ -304,7 +316,7 @@ public static class SpellSystem
         else
         {
             // WotLK 3.3.5a: bagIndex, slot, cast_count, spellId, itemGuid, glyphIndex, cast_flags, targets
-            packet.WriteUInt8(0); // cast_count
+            packet.WriteUInt8(castRequest.CastCount);
             packet.WriteUInt32(resolvedSpellId);
             packet.WriteGuid(use.CastItem.To64());
             // Modern V3_4_3 client encodes the target glyph slot in SpellCastRequest.Misc[0]
@@ -331,6 +343,11 @@ public static class SpellSystem
             packet.WriteUInt8(0);
         packet.WriteUInt32(cast.SpellID);
         ctx.SendPacketToServer(packet);
+
+        // What the server holds for the end of this cast goes with it, unless the cast ends before the
+        // server reads this. HandleCastFailed sees which.
+        if (ServerCountsCasts)
+            ctx.GetSession().GameState.MarkWaitingNormalCastsStopped();
     }
 
     [HandlesCmsg(Opcode.CMSG_CANCEL_CHANNELLING)]
@@ -512,18 +529,19 @@ public static class SpellSystem
         if (serverSpellId != 0 && serverSpellId != cast.SpellID)
             castRequest.LegacySpellId = serverSpellId;
 
-        if (ctx.GetSession().GameState.HasStartedNormalCast())
+        if (!ServerCountsCasts && ctx.GetSession().GameState.HasStartedNormalCast())
         {
             SendCastRequestFailed(in ctx, castRequest, false);
             return;
         }
 
+        castRequest.CastCount = ctx.GetSession().GameState.NextCastCount();
         ctx.GetSession().GameState.PendingNormalCasts.Enqueue(castRequest);
         SendSpellPrepare(in ctx, castRequest);
-        SendLegacyCastSpell(in ctx, cast, serverSpellId != 0 ? serverSpellId : cast.SpellID);
+        SendLegacyCastSpell(in ctx, cast, serverSpellId != 0 ? serverSpellId : cast.SpellID, castRequest.CastCount);
     }
 
-    static void SendLegacyCastSpell(in SessionContext ctx, SpellCastRequest cast, uint spellId)
+    static void SendLegacyCastSpell(in SessionContext ctx, SpellCastRequest cast, uint spellId, byte castCount)
     {
         SpellCastTargetFlags targetFlags = ConvertSpellTargetFlags(cast.Target);
 
@@ -548,7 +566,7 @@ public static class SpellSystem
         }
         else
         {
-            packet.WriteUInt8(0); // cast count
+            packet.WriteUInt8(castCount);
             packet.WriteUInt32(spellId);
             // 4.3.4 sends the glyph slot here (TrinityCore 4.3.4 SpellCastRequest.Misc).
             if (WorldClient.IsCataLegacy)
@@ -610,6 +628,7 @@ public static class SpellSystem
         castRequest.ClientGUID = cast.CastID;
         castRequest.ServerGUID = WowGuid128.Create(HighGuidType703.Cast, SpellCastSource.Normal, (uint)ctx.GetSession().GameState.CurrentMapId!, cast.SpellID, 10000 + cast.CastID.GetCounter());
         castRequest.ItemGUID = itemGuid;
+        castRequest.CastCount = ctx.GetSession().GameState.NextCastCount();
 
         uint legacySpellId = ctx.GetSession().GameState.GetLegacyItemSpellId(itemGuid, cast.SpellID);
         if (legacySpellId != 0)
@@ -622,7 +641,7 @@ public static class SpellSystem
         packet.WriteUInt8(containerSlot);
         packet.WriteUInt8(slot);
         uint resolvedSpellId = legacySpellId != 0 ? legacySpellId : cast.SpellID;
-        packet.WriteUInt8(0);
+        packet.WriteUInt8(castRequest.CastCount);
         packet.WriteUInt32(resolvedSpellId);
         packet.WriteGuid(itemGuid.To64());
         packet.WriteUInt32(0); // glyphIndex — Misc[0] is the toy item id on CMSG_USE_TOY
