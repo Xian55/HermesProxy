@@ -546,8 +546,8 @@ row at all. On a localized session nothing matches an enUS file, so every greeti
 
 Hand-curated, with no source to regenerate from:
 
-- `MeleeSpells3.csv`, `AutoRepeatSpells3.csv`, `SpellEffectPoints3.csv` — hand-curated behaviour
-  lists with no DB2 equivalent.
+- `AutoRepeatSpells3.csv`, `SpellEffectPoints3.csv` — hand-curated behaviour lists with no DB2
+  equivalent.
 
 `CSV/MountSpells{N}.csv` is read by no loader at all — `LoadMountSpells` reads
 `CSV/Hotfix/Mount{N}.csv`. `StackableAuras3.csv` was deleted: `LoadStackableAuras` returns early
