@@ -222,8 +222,9 @@ public partial class WorldClient
     [HandlesSmsg(Opcode.SMSG_CAST_FAILED)]
     internal void HandleCastFailed(WorldPacket packet)
     {
+        byte castCount = 0;
         if (LegacyVersion.AddedInVersion(ClientVersionBuild.V3_0_2_9056))
-            packet.ReadUInt8(); // cast count
+            castCount = packet.ReadUInt8();
 
         uint spellId = packet.ReadUInt32();
         if (LegacyVersion.RemovedInVersion(ClientVersionBuild.V2_0_1_6180))
@@ -279,8 +280,7 @@ public partial class WorldClient
             else
                 GetSession().GameState.CurrentClientNextMeleeCast = null;
         }
-        // Look up pending normal cast by SpellId (queue-based, FIFO order)
-        else if (GetSession().GameState.TryDequeuePendingNormalCast(spellId, out var pendingCast))
+        else if (GetSession().GameState.TryDequeuePendingNormalCast(spellId, castCount, out var pendingCast))
         {
             if (!pendingCast!.HasStarted && !pendingCast.PrepareSent)
             {
@@ -305,12 +305,14 @@ public partial class WorldClient
             // name the same cast.
             if (LegacyVersion.AddedInVersion(ClientVersionBuild.V3_0_2_9056))
                 GetSession().GameState.LastCompletedNormalCast = pendingCast;
+
+            if (pendingCast.HasStarted)
+                FailStoppedCasts();
         }
         // AC EffectDuel (SPELL_FAILED_NO_DUELING) and similar hit-time checks
         // send CAST_FAILED after SPELL_GO already dequeued the pending cast.
         else if (GetSession().GameState.LastCompletedNormalCast is { } completed &&
-                 (completed.SpellId == spellId || (completed.LegacySpellId != 0 && completed.LegacySpellId == spellId)
-                  || (completed.OverrideSpellId != 0 && completed.OverrideSpellId == spellId)))
+                 completed.IsAnsweredBy(spellId, castCount))
         {
             CastFailed failed = new();
             failed.SpellID = completed.SpellId;
@@ -402,8 +404,9 @@ public partial class WorldClient
         else
             casterUnit = packet.ReadGuid().To128(GetSession().GameState);
 
+        byte castCount = 0;
         if (LegacyVersion.AddedInVersion(ClientVersionBuild.V3_0_2_9056))
-            packet.ReadUInt8(); // Cast Count
+            castCount = packet.ReadUInt8();
 
         uint spellId = packet.ReadUInt32();
         byte reason = 61;
@@ -417,10 +420,8 @@ public partial class WorldClient
         WowGuid128 castId;
         uint spellVisual;
         // Try to find pending cast info (peek, don't remove - this is informational).
-        // Match by either modern SpellId or LegacySpellId for SoM-renumbered items.
         if (GetSession().GameState.CurrentPlayerGuid == casterUnit &&
-            GetSession().GameState.PendingNormalCasts.FirstOrDefault(c => c.SpellId == spellId || (c.LegacySpellId != 0 && c.LegacySpellId == spellId)
-                || (c.OverrideSpellId != 0 && c.OverrideSpellId == spellId)) is { } pendingNormal)
+            GetSession().GameState.FindPendingNormalCast(spellId, castCount) is { } pendingNormal)
         {
             castId = pendingNormal.ServerGUID;
             spellVisual = pendingNormal.SpellXSpellVisualId;
@@ -431,8 +432,7 @@ public partial class WorldClient
         // client knows the channel by the cast id it started with.
         else if (sentAsPair && GetSession().GameState.CurrentPlayerGuid == casterUnit &&
                  GetSession().GameState.LastCompletedNormalCast is { } completed &&
-                 (completed.SpellId == spellId || (completed.LegacySpellId != 0 && completed.LegacySpellId == spellId)
-                  || (completed.OverrideSpellId != 0 && completed.OverrideSpellId == spellId)))
+                 completed.IsAnsweredBy(spellId, castCount))
         {
             castId = completed.ServerGUID;
             spellVisual = completed.SpellXSpellVisualId;
@@ -478,6 +478,26 @@ public partial class WorldClient
         SendPacketToClient(spell2);
     }
 
+    // A server keeps a cast for 400 ms at most; the rest is for a slow line.
+    const int UnansweredCastMs = 2000;
+
+    /// <summary>
+    /// AzerothCore empties its spell queue when the client stops casting and says nothing of what was
+    /// in it; the client keeps that button lit until it hears. A native server and TrinityCore 4.3.4
+    /// send this same failure.
+    /// </summary>
+    void FailStoppedCasts() => FailCasts(GetSession().GameState.TakeStoppedNormalCasts(), dontReport: true);
+
+    void FailCasts(IReadOnlyList<ClientCastRequest> casts, bool dontReport)
+    {
+        if (casts.Count == 0)
+            return;
+
+        var ctx = new SessionContext(GetSession(), GetSession().InstanceSocket, this);
+        foreach (var cast in casts)
+            Server.Systems.SpellSystem.SendCastRequestFailed(in ctx, cast, false, dontReport);
+    }
+
     [HandlesSmsg(Opcode.SMSG_SPELL_START)]
     internal void HandleSpellStart(WorldPacket packet)
     {
@@ -485,12 +505,11 @@ public partial class WorldClient
             return;
 
         SpellStart spell = new SpellStart();
-        spell.Cast = HandleSpellStartOrGo(packet, false, out _);
+        spell.Cast = HandleSpellStartOrGo(packet, false, out byte castCount, out _);
 
-        // Mark pending cast as started (queue-based, FIFO order)
         if (GetSession().GameState.CurrentPlayerGuid == spell.Cast.CasterUnit &&
-            (GetSession().GameState.TryMarkPendingNormalCastStarted((uint)spell.Cast.SpellID, out var pendingCast) ||
-             ClaimOverriddenCast(spell.Cast) && GetSession().GameState.TryMarkPendingNormalCastStarted((uint)spell.Cast.SpellID, out pendingCast)))
+            (GetSession().GameState.TryMarkPendingNormalCastStarted((uint)spell.Cast.SpellID, castCount, out var pendingCast) ||
+             ClaimOverriddenCast(spell.Cast, castCount) && GetSession().GameState.TryMarkPendingNormalCastStarted((uint)spell.Cast.SpellID, castCount, out pendingCast)))
         {
             spell.Cast.CastID = pendingCast!.ServerGUID;
             spell.Cast.SpellXSpellVisualID = pendingCast.SpellXSpellVisualId;
@@ -508,15 +527,14 @@ public partial class WorldClient
                 pendingCast.PrepareSent = true;
             }
 
-            // Clear non-started casts and send failures for them
-            // (keeps the started cast so SPELL_GO can dequeue it)
-            var failedCasts = GetSession().GameState.ClearNonStartedNormalCasts();
-            // The instance socket is gone after logout; the casts are moot then.
-            if (GetSession().InstanceSocket is { } instanceSocket)
-            {
-                foreach (var failed in failedCasts)
-                    Server.Systems.SpellSystem.SendCastRequestFailed(in instanceSocket.SessionContext, failed, false);
-            }
+            // An older server never answers a cast it drops, so those still waiting fail here. To a
+            // newer one, a cast sent along with this one (a trinket macro) is still on its way, and only
+            // one that went unanswered for long is given up: TrinityCore 4.3.4 says nothing to an item
+            // used early in a cast.
+            bool serverQueues = Server.Systems.SpellSystem.ServerCountsCasts;
+            if (serverQueues && !pendingCast.StopSent)
+                FailStoppedCasts(); // the server read the stop before it read this cast
+            FailCasts(GetSession().GameState.ClearNonStartedNormalCasts(serverQueues ? UnansweredCastMs : 0), dontReport: serverQueues);
         }
         else if (GetSession().GameState.CurrentPetGuid == spell.Cast.CasterUnit &&
                  GetSession().GameState.TryMarkPendingPetCastStarted((uint)spell.Cast.SpellID, out var pendingPetCast))
@@ -556,14 +574,14 @@ public partial class WorldClient
     /// aura overrides the requested one with. Only a cast that is not triggered (4.3.4 marks those
     /// CAST_FLAG_PENDING) and is not an auto-repeat or next-melee spell, which are tracked apart.
     /// </summary>
-    bool ClaimOverriddenCast(SpellCastData cast)
+    bool ClaimOverriddenCast(SpellCastData cast, byte castCount)
     {
         uint spellId = (uint)cast.SpellID;
         return IsCataLegacy
             && (cast.CastFlags & (uint)CastFlag.PendingCast) == 0
             && !GameData.AutoRepeatSpells.Contains(spellId)
             && !GameData.NextMeleeSpells.Contains(spellId)
-            && GetSession().GameState.TryClaimOverriddenNormalCast(spellId);
+            && GetSession().GameState.TryClaimOverriddenNormalCast(spellId, castCount);
     }
 
     private static readonly Microsoft.Extensions.Logging.ILogger _melSpellLog =
@@ -640,11 +658,10 @@ public partial class WorldClient
             return;
 
         SpellGo spell = new SpellGo();
-        spell.Cast = HandleSpellStartOrGo(packet, true, out byte runesMadeReady);
+        spell.Cast = HandleSpellStartOrGo(packet, true, out byte castCount, out byte runesMadeReady);
 
-        // Dequeue completed cast (queue-based, FIFO order)
         if (GetSession().GameState.CurrentPlayerGuid == spell.Cast.CasterUnit &&
-            GetSession().GameState.TryDequeuePendingNormalCast((uint)spell.Cast.SpellID, out var pendingCast))
+            GetSession().GameState.TryDequeuePendingNormalCast((uint)spell.Cast.SpellID, castCount, out var pendingCast))
         {
             spell.Cast.CastID = pendingCast!.ServerGUID;
             spell.Cast.SpellXSpellVisualID = pendingCast.SpellXSpellVisualId;
@@ -767,8 +784,9 @@ public partial class WorldClient
             cast.CastFlags &= ~(uint)CastFlag.HasTrajectory;
     }
 
-    SpellCastData HandleSpellStartOrGo(WorldPacket packet, bool isSpellGo, out byte runesMadeReady)
+    SpellCastData HandleSpellStartOrGo(WorldPacket packet, bool isSpellGo, out byte castCount, out byte runesMadeReady)
     {
+        castCount = 0;
         runesMadeReady = 0;
         SpellCastData dbdata = new SpellCastData();
 
@@ -780,7 +798,7 @@ public partial class WorldClient
         // would get overwritten when spamming spells, causing CastID mismatches.
 
         if (LegacyVersion.AddedInVersion(ClientVersionBuild.V3_0_2_9056))
-            packet.ReadUInt8(); // cast count
+            castCount = packet.ReadUInt8();
 
         dbdata.SpellID = packet.ReadInt32();
         dbdata.SpellXSpellVisualID = GameData.GetSpellVisual((uint)dbdata.SpellID);
