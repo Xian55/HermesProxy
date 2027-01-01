@@ -236,7 +236,7 @@ public partial class WorldClient
 
         uint reason = packet.ReadUInt8();
         if (LegacyVersion.InVersion(ClientVersionBuild.V2_0_1_6180, ClientVersionBuild.V3_0_2_9056))
-            packet.ReadUInt8(); // cast count
+            castCount = packet.ReadUInt8();
         int arg1 = 0;
         int arg2 = 0;
         if (packet.CanRead())
@@ -527,8 +527,8 @@ public partial class WorldClient
                 pendingCast.PrepareSent = true;
             }
 
-            // An older server never answers a cast it drops, so those still waiting fail here. To a
-            // newer one, a cast sent along with this one (a trinket macro) is still on its way, and only
+            // A vanilla server never answers a cast it drops, so those still waiting fail here. To a
+            // later one, a cast sent along with this one (a trinket macro) is still on its way, and only
             // one that went unanswered for long is given up: TrinityCore 4.3.4 says nothing to an item
             // used early in a cast.
             bool serverQueues = Server.Systems.SpellSystem.ServerCountsCasts;
@@ -805,7 +805,7 @@ public partial class WorldClient
         dbdata.CastID = WowGuid128.Create(HighGuidType703.Cast, SpellCastSource.Normal, (uint)GetSession().GameState.CurrentMapId!, (uint)dbdata.SpellID, (ulong)dbdata.SpellID + dbdata.CasterUnit.GetCounter());
 
         if (LegacyVersion.AddedInVersion(ClientVersionBuild.V2_0_1_6180) && LegacyVersion.RemovedInVersion(ClientVersionBuild.V3_0_2_9056) && !isSpellGo)
-            packet.ReadUInt8(); // cast count
+            castCount = packet.ReadUInt8();
 
         uint flags;
         if (LegacyVersion.AddedInVersion(ClientVersionBuild.V3_0_2_9056))

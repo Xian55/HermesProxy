@@ -118,11 +118,12 @@ public static class SpellSystem
     }
 
     /// <summary>
-    /// A WotLK or Cataclysm server checks for itself whether a cast is in progress, as long as the new
-    /// one carries a cast count: it refuses the new one, or keeps it for the end of the first
-    /// (AzerothCore's SpellQueue, TrinityCore 4.3.4). For older servers the proxy refuses it.
+    /// A server from TBC on checks for itself whether a cast is in progress, as long as the new one
+    /// carries a cast count: it refuses the new one, or keeps it for the end of the first
+    /// (AzerothCore's SpellQueue, TrinityCore 4.3.4). Vanilla has no count, and cMaNGOS lets a second
+    /// cast or a used item interrupt the first, so there the proxy refuses it.
     /// </summary>
-    internal static bool ServerCountsCasts => LegacyVersion.AddedInVersion(ClientVersionBuild.V3_0_2_9056);
+    internal static bool ServerCountsCasts => LegacyVersion.AddedInVersion(ClientVersionBuild.V2_0_1_6180);
 
     [HandlesCmsg(Opcode.CMSG_CAST_SPELL)]
     public static void HandleCastSpell(in CastSpell cast, in SessionContext ctx)
@@ -277,6 +278,14 @@ public static class SpellSystem
         castRequest.ClientGUID = use.Cast.CastID;
         castRequest.ServerGUID = WowGuid128.Create(HighGuidType703.Cast, SpellCastSource.Normal, (uint)ctx.GetSession().GameState.CurrentMapId!, use.Cast.SpellID, 10000 + use.Cast.CastID.GetCounter());
         castRequest.ItemGUID = use.CastItem;
+
+        // Forwarded, it would interrupt the cast in progress.
+        if (!ServerCountsCasts && ctx.GetSession().GameState.HasStartedNormalCast())
+        {
+            SendCastRequestFailed(in ctx, castRequest, false);
+            return;
+        }
+
         castRequest.CastCount = ctx.GetSession().GameState.NextCastCount();
 
         // Some items had their on-use spell id renumbered in SoM 1.14.1+ (e.g. Diamond Flask 17626 → 363880).
@@ -310,7 +319,7 @@ public static class SpellSystem
         {
             // TBC 2.4.3: bagIndex, slot, spell_count, cast_count, itemGuid, targets
             packet.WriteUInt8(ctx.GetSession().GameState.GetItemSpellSlot(use.CastItem, resolvedSpellId));
-            packet.WriteUInt8(0); // cast_count
+            packet.WriteUInt8(castRequest.CastCount);
             packet.WriteGuid(use.CastItem.To64());
         }
         else
@@ -562,7 +571,7 @@ public static class SpellSystem
         else if (LegacyVersion.RemovedInVersion(ClientVersionBuild.V3_0_2_9056))
         {
             packet.WriteUInt32(spellId);
-            packet.WriteUInt8(0); // cast count
+            packet.WriteUInt8(castCount);
         }
         else
         {

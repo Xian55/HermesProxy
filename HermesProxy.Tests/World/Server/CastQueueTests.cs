@@ -93,6 +93,9 @@ public sealed class CastQueueTests
     private static void SkipUnlessWrathServer() =>
         Assert.SkipUnless(LegacyVersion.ExpansionVersion == 3, "3.3.5a packet layouts");
 
+    private static void SkipUnlessVanillaServer() =>
+        Assert.SkipUnless(LegacyVersion.ExpansionVersion == 1, "vanilla servers");
+
     [Fact]
     public void PressedDuringACast_GoesToTheServer_WithACountOfItsOwn()
     {
@@ -281,19 +284,79 @@ public sealed class CastQueueTests
         Assert.Equal(ClientCastId(AutoShot, 1), harness.Session.GameState.CurrentClientAutoRepeatCast!.ClientGUID);
     }
 
-    /// <summary>A server before WotLK keeps no queue, and a cast sent to it interrupts the first.</summary>
+    /// <summary>Vanilla has no cast count, and a cast sent to cMaNGOS interrupts the first.</summary>
     [Fact]
-    public void BeforeWotLK_TheProxyRefusesTheSecondCast()
+    public void Vanilla_TheProxyRefusesTheSecondCast()
     {
-        Assert.SkipUnless(LegacyVersion.RemovedInVersion(ClientVersionBuild.V3_0_2_9056), "servers before WotLK");
+        SkipUnlessVanillaServer();
         var harness = Mage();
 
-        var first = Press(harness, Pyroblast, 1);
-        first.HasStarted = true;
+        Press(harness, Pyroblast, 1).HasStarted = true;
         Press(harness, Frostbolt, 2);
 
         Assert.Equal(Frostbolt, Assert.Single(Failures(harness)).SpellID);
         Assert.Single(harness.ServerWire.Sent, s => s.Opcode == LegacyVersion.GetCurrentOpcode(Opcode.CMSG_CAST_SPELL));
+    }
+
+    /// <summary>It was forwarded, and the elixir interrupted the cast.</summary>
+    [Fact]
+    public void Vanilla_TheProxyRefusesAnItemUsedDuringACast()
+    {
+        SkipUnlessVanillaServer();
+        var harness = Mage();
+
+        var cast = Press(harness, Pyroblast, 1);
+        cast.HasStarted = true;
+        UseElixir(harness, 2);
+
+        var failure = Assert.Single(Failures(harness));
+        Assert.Equal(LionsStrength, failure.SpellID);
+        Assert.NotEqual(DontReport, failure.Reason);
+        Assert.DoesNotContain(harness.ServerWire.Sent, s => s.Opcode == LegacyVersion.GetCurrentOpcode(Opcode.CMSG_USE_ITEM));
+        Assert.Same(cast, Assert.Single(harness.Session.GameState.PendingNormalCasts));
+    }
+
+    [Fact]
+    public void Vanilla_AnItemUsedWithNoCastRunning_GoesToTheServer()
+    {
+        SkipUnlessVanillaServer();
+        var harness = Mage();
+
+        UseElixir(harness, 1);
+
+        Assert.Empty(Failures(harness));
+        Assert.Single(harness.ServerWire.Sent, s => s.Opcode == LegacyVersion.GetCurrentOpcode(Opcode.CMSG_USE_ITEM));
+    }
+
+    /// <summary>
+    /// A 2.4.3 server checks the count as later ones do, and sends it back in SMSG_SPELL_START after the
+    /// spell and in SMSG_CAST_FAILED after the reason. SMSG_SPELL_GO has none.
+    /// </summary>
+    [Fact]
+    public void Tbc_ItemAndSpellDuringACast_CarryACount_AndTheRefusalsAreTheirs()
+    {
+        Assert.SkipUnless(LegacyVersion.ExpansionVersion == 2, "2.4.3 packet layouts");
+        var harness = Mage();
+
+        var first = Press(harness, Pyroblast, 1);
+        harness.Deliver(Opcode.SMSG_SPELL_START, Convert.FromHexString(
+            $"310103c10203c102662c0000{first.CastCount:x2}02007017000000000000"), harness.Client.HandleSpellStart);
+        Assert.True(first.HasStarted);
+        var item = UseElixir(harness, 2);
+        var again = Press(harness, Pyroblast, 3);
+
+        var use = Assert.Single(harness.ServerWire.Sent, s => s.Opcode == LegacyVersion.GetCurrentOpcode(Opcode.CMSG_USE_ITEM));
+        Assert.NotEqual(0, item.CastCount);
+        Assert.Equal(item.CastCount, use.Bytes[3]); // after bag, slot and the item's spell slot
+        var casts = harness.ServerWire.Sent.Where(s => s.Opcode == LegacyVersion.GetCurrentOpcode(Opcode.CMSG_CAST_SPELL)).ToArray();
+        Assert.Equal([first.CastCount, again.CastCount], casts.Select(s => s.Bytes[4])); // after the spell
+
+        const byte InProgress = (byte)SpellCastResultTBC.SpellInProgress;
+        harness.Deliver(Opcode.SMSG_CAST_FAILED, Convert.FromHexString($"3001662c0000{InProgress:x2}{again.CastCount:x2}"), harness.Client.HandleCastFailed);
+        harness.Deliver(Opcode.SMSG_CAST_FAILED, Convert.FromHexString($"30013f090000{InProgress:x2}{item.CastCount:x2}"), harness.Client.HandleCastFailed);
+
+        Assert.Equal([again.ServerGUID, item.ServerGUID], Failures(harness).Select(f => f.CastID));
+        Assert.Same(first, Assert.Single(harness.Session.GameState.PendingNormalCasts));
     }
 
     [Fact]
